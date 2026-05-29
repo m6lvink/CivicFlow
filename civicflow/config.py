@@ -1,9 +1,11 @@
 # Shared paths, column groups, and env settings
 
 from __future__ import annotations
+
 import os
 from pathlib import Path
 from typing import List
+
 from dotenv import load_dotenv
 
 # Resolve project root -- one level above this file
@@ -180,3 +182,47 @@ FLAG_COLS: List[str] = [
     "stateproject",
 ]
 
+# Post-filing / leakage columns -- never include in the feature matrix
+LEAKAGE_COLS: List[str] = [
+    "issuedate",
+    "datereviewscompleted",
+    "completeddate",
+    "statusdescription",
+    "statusid",
+    "bpfeescollected",   # Collected after issuance
+    "locationpermitissued",
+]
+
+# Pre-filing feature denylist for values not knowable before filing
+# Kept as defense-in-depth for stale or hand-built features.parquet
+PREFILING_EXCLUDED_COLS: List[str] = [
+    "processreviewtype",
+    "acceptedvalue",
+    "contractor_score",
+]
+
+# Work-type flags that are not model features
+# `cityproject` and `stateproject` are constant-zero government markers
+NON_FEATURE_FLAGS: List[str] = ["cityproject", "stateproject"]
+
+# Serve-aligned feature contract: only fields the UI collects reliably
+# Free text and technical fields caused serve-time metric collapse when imputed
+SERVE_COLLECTED_COLS: List[str] = (
+    ["buildingpermittype", "commercialresidential", "estimatedvalueofwork"]
+    + [c for c in FLAG_COLS if c not in NON_FEATURE_FLAGS]
+)
+
+# Model hyper-parameters (sensible defaults; override via CLI flags)
+TRAIN_CUTOFF_YEAR: int = 2022   # train on <= this year
+VAL_CUTOFF_YEAR: int = 2023     # validate on this year
+# test set = 2024-2025 (everything after val cutoff)
+
+REGRESSOR_WINSOR_QUANTILE: float = 0.995  # Clip extreme wait_days for regression target
+
+# Risk band thresholds (days) applied to the combined expected_wait_days output
+RISK_BANDS = {
+    "Fast": (0, 7),
+    "Normal": (7, 60),
+    "Slow": (60, 180),
+    "High-risk": (180, float("inf")),
+}
