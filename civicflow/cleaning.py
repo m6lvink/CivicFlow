@@ -21,3 +21,24 @@ def _parse_currency(s: pd.Series) -> pd.Series:
     return pd.to_numeric(cleaned, errors="coerce")
 
 
+# Flag (Y/N) conversion
+
+
+def _parse_flag(s: pd.Series) -> pd.Series:
+    return s.str.upper().eq("Y")
+
+
+# Numeric string columns
+
+_NUMERIC_COLS = [
+    "totalfloorarea",
+    "existingfloorarea",
+    "newfloorarea",
+    "numroomsadd",
+    "numroomsdel",
+    "numunitsadd",
+    "numunitsdel",
+    "finalstories",
+]
+
+
