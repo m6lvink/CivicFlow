@@ -63,7 +63,7 @@ CORS_ORIGINS: List[str] = _split_env(
 ALLOWED_HOSTS: List[str] = _split_env("CIVICFLOW_ALLOWED_HOSTS", "*")
 
 # Per-identity (API key or client IP) request budget, sliding 60s window
-RATE_LIMIT_PER_MIN: int = int(os.getenv("CIVICFLOW_RATE_LIMIT_PER_MIN", "120"))
+RATE_LIMIT_PER_MIN: int = int(os.getenv("CIVICFLOW_RATE_LIMIT_PER_MIN", "240"))
 
 # Daily vision call cap; over budget --> /check degrades to metadata-only
 OPENAI_DAILY_CALLS: int = int(os.getenv("CIVICFLOW_OPENAI_DAILY_CALLS", "200"))
