@@ -70,3 +70,113 @@ OPENAI_DAILY_CALLS: int = int(os.getenv("CIVICFLOW_OPENAI_DAILY_CALLS", "200"))
 MAX_PLAN_FILES: int = int(os.getenv("CIVICFLOW_MAX_PLAN_FILES", "10"))
 
 
+# Column groups
+
+# Keep only needed columns --> lower memory
+COLUMNS_TO_READ: List[str] = [
+    # Identifiers
+    "buildingpermitno",
+    "objectid",
+    "externalid",
+    # Dates (all MM/DD/YYYY strings in source)
+    "createddate",
+    "issuedate",
+    "datereviewscompleted",
+    "completeddate",
+    # Permit classification
+    "buildingpermittype",
+    "commercialresidential",
+    "proposeduse",
+    "statusdescription",
+    "statusid",
+    # Work-type boolean flags (stored as 'Y'/'N')
+    "addition",
+    "alteration",
+    "newbuilding",
+    "demolition",
+    "repair",
+    "pool",
+    "fence",
+    "solar",
+    "solarvpinstallation",
+    "electricalwork",
+    "plumbingwork",
+    "retainingwall",
+    "shellonly",
+    "foundationonly",
+    "ohana",
+    "accessorydwellingunitadu",
+    # Occupancy / structure
+    "occupancygroupcategory",
+    "occupancygroupresidential",
+    "typesofconstructionactual",
+    "typesofconstructionmin",
+    "structurecode",
+    # Numeric (stored as currency strings or plain strings)
+    "estimatedvalueofwork",
+    "acceptedvalue",
+    "bpfeescollected",
+    "totalfloorarea",
+    "existingfloorarea",
+    "newfloorarea",
+    "numroomsadd",
+    "numroomsdel",
+    "numunitsadd",
+    "numunitsdel",
+    "finalstories",
+    # Contractor (messy multi-line string)
+    "contractor",
+    "contractorelectrical",
+    "contractorplumbing",
+    # Location
+    "jobaddress",
+    "joblocation",
+    "tmk",
+    "address",
+    # Process routing
+    "processreviewtype",
+    "locationpermitissued",
+    "cityproject",
+    "stateproject",
+    # Plan/applicant
+    "planmaker",
+    "applicant",
+]
+
+# Currency string columns -> float
+CURRENCY_COLS: List[str] = [
+    "estimatedvalueofwork",
+    "acceptedvalue",
+    "bpfeescollected",
+]
+
+# Date string columns -> datetime
+DATE_COLS: List[str] = [
+    "createddate",
+    "issuedate",
+    "datereviewscompleted",
+    "completeddate",
+]
+
+# Work-type Y/N flag columns -> boolean
+FLAG_COLS: List[str] = [
+    "addition",
+    "alteration",
+    "newbuilding",
+    "demolition",
+    "repair",
+    "pool",
+    "fence",
+    "solar",
+    "solarvpinstallation",
+    "electricalwork",
+    "plumbingwork",
+    "retainingwall",
+    "shellonly",
+    "foundationonly",
+    "ohana",
+    "accessorydwellingunitadu",
+    "cityproject",
+    "stateproject",
+]
+
