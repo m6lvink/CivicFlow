@@ -1,9 +1,13 @@
 # Contractor parsing and leakage-safe credit scoring
 
 from __future__ import annotations
+
 import re
 from typing import Optional
+
+import numpy as np
 import pandas as pd
+
 
 # Parsing patterns
 
@@ -72,3 +76,119 @@ def extract_contractor_info(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# Contractor Credit Scoer
+
+# Weights sum to 1.0; reliability removed (issued-only data is degenerate)
+_WEIGHTS = {
+    "avg_wait_score": 0.55,   # Lower avg historical wait -> better score
+    "volume_score": 0.25,     # More permits filed -> more experienced
+    "recency_score": 0.20,    # Active recently -> not stale data
+}
+
+# Neutral prior for contractors with zero history (global median after fitting)
+_NEUTRAL_SCORE: float = 50.0
+
+
+def build_credit_scores(
+    df: pd.DataFrame,
+    fit_mask: Optional[pd.Series] = None,
+) -> pd.DataFrame:
+    if "issuedate" not in df.columns:
+        raise KeyError(
+            "build_credit_scores requires an 'issuedate' column to enforce "
+            "outcome-availability leakage safety. Run cleaning first."
+        )
+
+    df = df.sort_values("createddate").copy()
+    key_col = "contractor_key"
+    has_key = df[key_col].notna()
+
+    df["contractor_score"] = _NEUTRAL_SCORE
+
+    if has_key.sum() == 0:
+        return df
+
+    # Subset to rows with a valid contractor key
+    sub = df.loc[has_key, [key_col, "createddate", "issuedate", "wait_days"]].copy()
+    sub["_orig_idx"] = sub.index  # Preserve for re-alignment after merge
+
+    # Provider timeline: each issued permit becomes "known" at its issuedate
+    # Cumulative wait-sum/count per contractor along issuedate order
+    providers = (
+        sub.dropna(subset=["issuedate", "wait_days"])
+        .sort_values(["issuedate", key_col])
+        .copy()
+    )
+    pgrp = providers.groupby(key_col, sort=False)
+    providers["wait_sum_known"] = pgrp["wait_days"].cumsum()
+    providers["count_known"] = pgrp.cumcount() + 1
+    providers["known_issuedate"] = providers["issuedate"]
+
+    # Queries: every permit, matched to the latest provider state strictly before
+    # its filing date (allow_exact_matches=False => issuedate < createddate)
+    queries = sub.dropna(subset=["createddate"]).sort_values("createddate")
+    merged = pd.merge_asof(
+        queries,
+        providers[[key_col, "issuedate", "wait_sum_known", "count_known",
+                   "known_issuedate"]],
+        left_on="createddate",
+        right_on="issuedate",
+        by=key_col,
+        direction="backward",
+        allow_exact_matches=False,
+        suffixes=("", "_prov"),
+    ).set_index("_orig_idx")
+
+    count_b = merged["count_known"].fillna(0).astype(float)
+    avg_wait = merged["wait_sum_known"] / count_b.where(count_b > 0)
+    volume = count_b
+
+    cur_ord = merged["createddate"].map(
+        lambda d: d.toordinal() if pd.notna(d) else np.nan
+    )
+    prev_ord = merged["known_issuedate"].map(
+        lambda d: d.toordinal() if pd.notna(d) else np.nan
+    )
+    years_since = ((cur_ord - prev_ord) / 365.25).clip(0, 10)
+
+    stats = pd.DataFrame(
+        {
+            "avg_wait": avg_wait,
+            "volume": volume,
+            "years_since": years_since,
+        }
+    )
+
+    # Fit p5/p95 on training rows when provided so scoring scale does not borrow
+    # the future distribution
+    if fit_mask is None:
+        fit_stats = stats
+    else:
+        train_idx = stats.index.intersection(fit_mask.index[fit_mask])
+        fit_stats = stats.loc[train_idx] if len(train_idx) else stats
+    aw_p5, aw_p95 = fit_stats["avg_wait"].quantile([0.05, 0.95])
+    stats["avg_wait_score"] = 1.0 - (
+        (stats["avg_wait"] - aw_p5) / max(aw_p95 - aw_p5, 1)
+    ).clip(0, 1)
+
+    # volume: more is better, log scale; cap at 500
+    stats["volume_score"] = (np.log1p(stats["volume"]) / np.log1p(500)).clip(0, 1)
+
+    # recency: closer = better --> invert the years-since measure
+    stats["recency_score"] = (1.0 - stats["years_since"] / 10).clip(0, 1).fillna(0)
+
+    # Weighted composite
+    composite = (
+        stats["avg_wait_score"] * _WEIGHTS["avg_wait_score"]
+        + stats["volume_score"] * _WEIGHTS["volume_score"]
+        + stats["recency_score"] * _WEIGHTS["recency_score"]
+    ) * 100  # Scale to 0-100
+
+    # No knowable prior history (volume == 0) -> neutral prior
+    composite = composite.where(stats["volume"] > 0, _NEUTRAL_SCORE)
+
+    # Assign by index: keyed rows with an unparseable createddate are absent from
+    # the query set and keep the neutral prior set above
+    df.loc[composite.index, "contractor_score"] = composite
+
+    return df
