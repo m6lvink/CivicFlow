@@ -56,7 +56,7 @@ _NUMERIC_COLS = [
 ]
 
 
-# Main loder
+# Main loader
 
 
 def load_and_clean(
