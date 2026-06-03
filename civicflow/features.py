@@ -1,12 +1,15 @@
 # Feature matrix assembly for training and single-permit inference
 
 from __future__ import annotations
-from civicflow.config import FLAG_COLS, LEAKAGE_COLS, NON_FEATURE_FLAGS
+
 import re
 from typing import Any, Dict, Optional, Tuple
+
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import OrdinalEncoder
+
+from civicflow.config import FLAG_COLS, LEAKAGE_COLS, NON_FEATURE_FLAGS
 
 # Categorical columns encoded for the serve-aligned contract
 # Excludes free text and UI-uncollected fields that caused serve-time metric collapse
@@ -112,3 +115,74 @@ def build_features(
     return X, y_class, y_reg, encoders
 
 
+# Single-row encoder for inference (predict command)
+
+
+def _coerce_flag_value(x: Any) -> int:
+    try:
+        if pd.isna(x):
+            return 0
+    except (TypeError, ValueError):
+        pass
+    if isinstance(x, str):
+        return int(x.strip().upper() in {"Y", "TRUE", "1", "YES"})
+    return int(bool(x))
+
+
+def encode_for_predict(row: Dict[str, Any], encoders: Dict[str, Any]) -> pd.DataFrame:
+    df = pd.DataFrame([row])
+
+    # Region
+    addr_col = _safe_col(df, "jobaddress").combine_first(_safe_col(df, "joblocation"))
+    df[_REGION_COL] = _extract_region(addr_col)
+
+    enc: OrdinalEncoder = encoders["ordinal_encoder"]
+    cat_cols: list = encoders["cat_cols"]
+    num_cols: list = encoders["num_cols"]
+    flag_cols: list = encoders["flag_cols"]
+    num_medians: dict = encoders["num_medians"]
+
+    cat_data = (
+        df.reindex(columns=cat_cols)
+        .fillna("Unknown")
+        .astype(str)
+    )
+    cat_encoded = pd.DataFrame(
+        enc.transform(cat_data),
+        columns=cat_cols,
+        index=df.index,
+    )
+
+    # Raw permit JSON may carry formatted number strings
+    # Invalid numbers become NaN so median fills handle them
+    num_data = df.reindex(columns=num_cols).apply(
+        lambda s: pd.to_numeric(
+            s.astype(str).str.replace(r"[\$,]", "", regex=True).str.strip(),
+            errors="coerce",
+        )
+    )
+    # contractor_score: always fill with neutral prior (50.0) when absent,
+    # regardless of the training median, to match the UI promise
+    if "contractor_score" in num_data.columns:
+        num_data["contractor_score"] = num_data["contractor_score"].fillna(50.0)
+    for col, med in num_medians.items():
+        if col in num_data.columns:
+            num_data[col] = num_data[col].fillna(med)
+
+    # .map avoids a pandas FutureWarning on object-dtype columns
+    # _coerce_flag_value handles string false values correctly
+    flag_raw = df.reindex(columns=flag_cols)
+    flag_data = pd.DataFrame(
+        {c: flag_raw[c].map(_coerce_flag_value) for c in flag_cols},
+        index=flag_raw.index,
+    )
+
+    result = pd.concat([cat_encoded, num_data, flag_data], axis=1)
+
+    # If the encoder recorded exact training feature names, reindex to that order
+    # and fill any missing columns (permit dict didn't supply them) with 0
+    feature_names: list | None = encoders.get("feature_names")
+    if feature_names:
+        result = result.reindex(columns=feature_names, fill_value=0)
+
+    return result
