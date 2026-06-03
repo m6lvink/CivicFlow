@@ -76,7 +76,7 @@ def extract_contractor_info(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-# Contractor Credit Scoer
+# Contractor Credit Score
 
 # Weights sum to 1.0; reliability removed (issued-only data is degenerate)
 _WEIGHTS = {
