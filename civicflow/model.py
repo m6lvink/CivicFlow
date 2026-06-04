@@ -15,6 +15,8 @@ from civicflow.config import (
     TRAIN_CUTOFF_YEAR,
     VAL_CUTOFF_YEAR,
 )
+import numpy as np
+from xgboost import XGBClassifier, XGBRegressor
 
 # Data classes
 
@@ -74,5 +76,127 @@ def _feature_importance(model: Any, feature_names: List[str], top_n: int = 10) -
         return [{"feature": f, "importance": round(float(s), 4)} for f, s in pairs]
     except Exception:
         return []
+
+
+# Training
+
+
+def train(
+    X: pd.DataFrame,
+    y_class: pd.Series,
+    y_reg: pd.Series,
+    filed_years: pd.Series,
+    verbose: bool = True,
+) -> Tuple[XGBClassifier, XGBRegressor, Dict[str, Any]]:
+    (X_tr, yc_tr, yr_tr), (X_va, yc_va, yr_va), (X_te, yc_te, yr_te) = _time_split(
+        X, y_class, y_reg, filed_years
+    )
+
+    if verbose:
+        print(
+            f"  Train: {len(X_tr):,}  Val: {len(X_va):,}  Test: {len(X_te):,}"
+        )
+
+    # Fail clearly on degenerate splits rather than surfacing opaque XGBoost
+    # fit errors deep in the stack
+    if len(X_tr) == 0:
+        raise ValueError(
+            "Training split is empty; check TRAIN_CUTOFF_YEAR against the data's filed years."
+        )
+    if len(np.unique(yc_tr)) < 2:
+        raise ValueError(
+            "Training split has only one fast-track class; Stage A cannot be trained."
+        )
+
+    # Naive baseline constants from TRAIN review rows (pre-winsorisation), used by
+    # the honesty harness in eval_models; captured before yr_tr is winsorised below
+    _review_tr0 = yc_tr == 0
+    _tr_days = np.expm1(yr_tr[_review_tr0])
+    baseline_days = (
+        {"mean": float(_tr_days.mean()), "median": float(_tr_days.median())}
+        if len(_tr_days)
+        else None
+    )
+    # Test-row filing years for per-year segment metrics
+    filed_years_te = filed_years[filed_years > VAL_CUTOFF_YEAR]
+
+    # Winsorise regression target using training-set quantile only (leakage-safe)
+    # yr_tr/yr_va/yr_te are log1p(wait_days); back-transform, cap, re-transform
+    raw_tr = np.expm1(yr_tr)
+    cap = float(raw_tr.quantile(REGRESSOR_WINSOR_QUANTILE))
+    yr_tr = np.log1p(raw_tr.clip(upper=cap))
+    yr_va = np.log1p(np.expm1(yr_va).clip(upper=cap))
+    # yr_te is not capped because test error should use true waits
+
+    # Stage A: fast-track classifier
+    clf = XGBClassifier(
+        n_estimators=300,
+        max_depth=6,
+        learning_rate=0.05,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        eval_metric="logloss",
+        random_state=42,
+        n_jobs=-1,
+    )
+    # Skip the eval_set when the validation split is empty (avoids opaque errors)
+    clf.fit(
+        X_tr,
+        yc_tr,
+        eval_set=[(X_va, yc_va)] if len(X_va) > 0 else None,
+        verbose=False,
+    )
+
+    # Stage B: duration regressor (review-required rows only)
+    # Filter to non-fast-track training rows
+    review_mask_tr = yc_tr == 0
+    review_mask_va = yc_va == 0
+
+    if int(review_mask_tr.sum()) == 0:
+        raise ValueError(
+            "No review-track (non-fast-track) rows in the training split; "
+            "Stage B regressor cannot be trained."
+        )
+
+    reg = XGBRegressor(
+        n_estimators=500,
+        max_depth=6,
+        learning_rate=0.05,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        eval_metric="mae",
+        random_state=42,
+        n_jobs=-1,
+    )
+    reg.fit(
+        X_tr[review_mask_tr],
+        yr_tr[review_mask_tr],
+        eval_set=(
+            [(X_va[review_mask_va], yr_va[review_mask_va])]
+            if int(review_mask_va.sum()) > 0
+            else None
+        ),
+        verbose=False,
+    )
+
+    # Metrics on test set (with honesty harness: baselines, route ablation, segments)
+    metrics = eval_models(
+        X_te, yc_te, yr_te, clf, reg,
+        feature_names=list(X.columns),
+        baseline_days=baseline_days,
+        filed_years_test=filed_years_te,
+    )
+
+    if verbose:
+        print(
+            f"\n  Stage A (classifier)  AUC: {metrics['stage_a_auc']:.4f}  "
+            f"AP: {metrics['stage_a_ap']:.4f}"
+        )
+        print(
+            f"  Stage B (regressor)   MAE: {metrics['stage_b_mae']:.1f} days  "
+            f"Median-AE: {metrics['stage_b_median_ae']:.1f} days"
+        )
+
+    return clf, reg, metrics
 
 
