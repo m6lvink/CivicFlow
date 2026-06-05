@@ -289,3 +289,53 @@ def eval_models(
     }
 
 
+# Inference
+
+
+def predict(
+    X_row: pd.DataFrame,
+    clf: XGBClassifier,
+    reg: XGBRegressor,
+    feature_names: Optional[List[str]] = None,
+    log_uncertainty: float = 0.5,   # Heuristic ±log-space half-width; not calibrated from MAE
+) -> PredictionResult:
+    p_fast = float(clf.predict_proba(X_row)[0, 1])
+
+    # Stage B: predict log-wait for this row regardless of Stage A outcome
+    log_wait = float(reg.predict(X_row)[0])
+    predicted_days_review = max(0.0, float(np.expm1(log_wait)))
+
+    # Combined expected wait (probability-weighted blend)
+    expected_wait = (1.0 - p_fast) * predicted_days_review
+
+    # Confidence interval: ±log_uncertainty in log space
+    ci_low = max(0.0, float(np.expm1(max(0, log_wait - log_uncertainty)))) * (1 - p_fast)
+    ci_high = max(0.0, float(np.expm1(log_wait + log_uncertainty))) * (1 - p_fast)
+
+    band = _risk_band(expected_wait)
+
+    # Top factors: blend of both models' importances weighted by stage probability
+    fn = feature_names or list(X_row.columns)
+    factors_a = _feature_importance(clf, fn, top_n=6)
+    factors_b = _feature_importance(reg, fn, top_n=6)
+    # Merge and deduplicate
+    seen = {}
+    for f in factors_a:
+        seen[f["feature"]] = f["importance"] * p_fast
+    for f in factors_b:
+        seen[f["feature"]] = seen.get(f["feature"], 0) + f["importance"] * (1 - p_fast)
+    top_factors = sorted(
+        [{"feature": k, "importance": round(v, 4)} for k, v in seen.items()],
+        key=lambda x: -x["importance"],
+    )[:8]
+
+    return PredictionResult(
+        expected_wait_days=expected_wait,
+        risk_band=band,
+        fast_track_probability=p_fast,
+        top_factors=top_factors,
+        confidence_low=ci_low,
+        confidence_high=ci_high,
+    )
+
+
