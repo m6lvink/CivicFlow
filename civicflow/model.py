@@ -17,6 +17,11 @@ from civicflow.config import (
 )
 import numpy as np
 from xgboost import XGBClassifier, XGBRegressor
+from sklearn.metrics import (
+    average_precision_score,
+    mean_absolute_error,
+    roc_auc_score,
+)
 
 # Data classes
 
@@ -198,5 +203,89 @@ def train(
         )
 
     return clf, reg, metrics
+
+
+# Evaluation
+
+
+def eval_models(
+    X_test: pd.DataFrame,
+    y_class_test: pd.Series,
+    y_reg_test: pd.Series,
+    clf: XGBClassifier,
+    reg: XGBRegressor,
+    feature_names: Optional[List[str]] = None,
+    baseline_days: Optional[Dict[str, float]] = None,
+    filed_years_test: Optional[pd.Series] = None,
+) -> Dict[str, Any]:
+    feature_names = feature_names or list(X_test.columns)
+
+    # Stage A metrics; ROC-AUC / Average-Precision are undefined when the test
+    # split has only one class -- guard so a degenerate split can't crash train
+    proba_a = clf.predict_proba(X_test)[:, 1]
+    single_class = len(np.unique(y_class_test)) < 2
+    if single_class:
+        auc = float("nan")
+        ap = float("nan")
+    else:
+        auc = roc_auc_score(y_class_test, proba_a)
+        ap = average_precision_score(y_class_test, proba_a)
+
+    # Route ablation: permute processreviewtype, re-score Stage A
+    auc_route_ablated = float("nan")
+    if not single_class and "processreviewtype" in X_test.columns:
+        X_perm = X_test.copy()
+        rng = np.random.default_rng(42)
+        X_perm["processreviewtype"] = rng.permutation(X_perm["processreviewtype"].to_numpy())
+        auc_route_ablated = float(roc_auc_score(y_class_test, clf.predict_proba(X_perm)[:, 1]))
+
+    # Stage B metrics (review-required rows only); guard against empty arrays
+    review_mask = y_class_test == 0
+    baselines: Dict[str, Any] = {}
+    mae_by_year: Dict[str, float] = {}
+    pred_bias = float("nan")
+    if int(review_mask.sum()) == 0:
+        mae = float("nan")
+        median_ae = float("nan")
+    else:
+        y_pred_log = reg.predict(X_test[review_mask])
+        # Clamp at 0 to match production predict() (waits can't be negative)
+        y_pred_days = np.clip(np.expm1(y_pred_log), 0.0, None)
+        y_true_days = np.expm1(y_reg_test[review_mask]).to_numpy()
+        mae = mean_absolute_error(y_true_days, y_pred_days)
+        median_ae = np.median(np.abs(y_true_days - y_pred_days))
+        pred_bias = float(np.mean(y_pred_days) - np.mean(y_true_days))
+
+        # Naive constant baselines on the same review rows
+        if baseline_days:
+            for name, const in baseline_days.items():
+                baselines[f"const_{name}_value"] = float(const)
+                baselines[f"const_{name}_mae"] = float(np.mean(np.abs(y_true_days - const)))
+            best = min((v for k, v in baselines.items() if k.endswith("_mae")), default=float("nan"))
+            baselines["best_constant_mae"] = float(best)
+            baselines["model_beats_best_constant"] = bool(mae < best)
+
+        # Per-year Stage B MAE (segment metric)
+        if filed_years_test is not None:
+            yrs = filed_years_test[review_mask].to_numpy()
+            for yv in sorted({int(v) for v in yrs[~pd.isna(yrs)]}):
+                m = yrs == yv
+                if m.sum() > 0:
+                    mae_by_year[str(yv)] = float(np.mean(np.abs(y_true_days[m] - y_pred_days[m])))
+
+    return {
+        "stage_a_auc": float(auc),
+        "stage_a_ap": float(ap),
+        "stage_a_auc_route_ablated": auc_route_ablated,
+        "stage_b_mae": float(mae),
+        "stage_b_median_ae": float(median_ae),
+        "stage_b_pred_bias_days": pred_bias,
+        "stage_b_baselines": baselines,
+        "stage_b_mae_by_year": mae_by_year,
+        "stage_a_top_features": _feature_importance(clf, feature_names),
+        "stage_b_top_features": _feature_importance(reg, feature_names),
+        "n_test": int(len(X_test)),
+        "n_review_test": int(review_mask.sum()),
+    }
 
 
