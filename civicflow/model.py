@@ -1,9 +1,22 @@
 # Two-stage XGBoost model: fast-track classifier plus duration regressor
 
 from __future__ import annotations
+
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+import joblib
+import numpy as np
 import pandas as pd
+from sklearn.metrics import (
+    average_precision_score,
+    mean_absolute_error,
+    roc_auc_score,
+)
+from xgboost import XGBClassifier, XGBRegressor
+
 from civicflow.config import (
     MODELS_DIR,
     ENCODER_FILE,
@@ -15,13 +28,7 @@ from civicflow.config import (
     TRAIN_CUTOFF_YEAR,
     VAL_CUTOFF_YEAR,
 )
-import numpy as np
-from xgboost import XGBClassifier, XGBRegressor
-from sklearn.metrics import (
-    average_precision_score,
-    mean_absolute_error,
-    roc_auc_score,
-)
+
 
 # Data classes
 
@@ -339,3 +346,135 @@ def predict(
     )
 
 
+# Persistence
+
+
+def _json_safe(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if np.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
+
+
+def save_models(
+    clf: XGBClassifier,
+    reg: XGBRegressor,
+    encoders: Dict[str, Any],
+    metrics: Optional[Dict] = None,
+) -> None:
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    joblib.dump(clf, STAGE_A_MODEL)
+    joblib.dump(reg, STAGE_B_MODEL)
+    joblib.dump(encoders, ENCODER_FILE)
+    if metrics:
+        # Non-finite metric values (possible on degenerate splits) are not valid
+        # strict JSON; serialise them as null so /metrics and the frontend parse
+        (MODELS_DIR / "metrics.json").write_text(
+            json.dumps(_json_safe(metrics), indent=2, allow_nan=False),
+            encoding="utf-8",
+        )
+        write_model_card(metrics, MODELS_DIR / "model_card.json")
+    print(f"  Models saved to {MODELS_DIR}/")
+
+
+# Honesty harness: model card + standalone re-evaluation
+
+
+def build_model_card(metrics: Dict[str, Any]) -> Dict[str, Any]:
+    b = metrics.get("stage_b_baselines", {}) or {}
+    notes: List[str] = []
+
+    mae = metrics.get("stage_b_mae")
+    best_const = b.get("best_constant_mae")
+    if isinstance(mae, (int, float)) and isinstance(best_const, (int, float)) and np.isfinite(best_const):
+        if not b.get("model_beats_best_constant", True):
+            notes.append(
+                f"Stage B does NOT beat a naive constant baseline (model MAE {mae:.1f}d "
+                f"vs best constant {best_const:.1f}d). The delay regressor has little/no skill."
+            )
+        else:
+            notes.append(
+                f"Stage B beats the best constant baseline (MAE {mae:.1f}d < {best_const:.1f}d)."
+            )
+
+    auc = metrics.get("stage_a_auc")
+    auc_abl = metrics.get("stage_a_auc_route_ablated")
+    if isinstance(auc, (int, float)) and isinstance(auc_abl, (int, float)) and np.isfinite(auc_abl):
+        notes.append(
+            f"Stage A AUC {auc:.4f} -> {auc_abl:.4f} when 'processreviewtype' is permuted: "
+            "material dependence on the routing field. The true route-unknown ceiling "
+            "needs a retrain without that feature."
+        )
+
+    bias = metrics.get("stage_b_pred_bias_days")
+    if isinstance(bias, (int, float)) and np.isfinite(bias):
+        notes.append(f"Stage B mean prediction bias: {bias:+.1f} days.")
+
+    return {
+        "schema": "civicflow.model_card/v1",
+        "metrics": metrics,
+        "honesty_notes": notes,
+    }
+
+
+def write_model_card(metrics: Dict[str, Any], path) -> None:
+    card = build_model_card(metrics)
+    Path(path).write_text(
+        json.dumps(_json_safe(card), indent=2, allow_nan=False), encoding="utf-8"
+    )
+
+
+def evaluate_saved(feat_path=FEATURES_PARQUET) -> Dict[str, Any]:
+    from civicflow.config import LEAKAGE_COLS, PREFILING_EXCLUDED_COLS
+
+    feat_path = Path(feat_path)
+    if not feat_path.exists():
+        raise FileNotFoundError(
+            f"Features not found: {feat_path}\nRun `civicflow features` first."
+        )
+    df = pd.read_parquet(feat_path)
+    clf, reg, encoders = load_models()
+
+    created = pd.to_datetime(df["createddate"], errors="coerce")
+    filed_years = created.dt.year
+    meta = ["wait_days", "wait_days_raw", "is_fast_track", "buildingpermitno", "createddate"]
+    drop_cols = [c for c in list(LEAKAGE_COLS) + list(PREFILING_EXCLUDED_COLS) + meta if c in df.columns]
+    X = df.drop(columns=drop_cols, errors="ignore")
+    feature_names = encoders.get("feature_names")
+    if feature_names:
+        X = X.reindex(columns=feature_names, fill_value=0)
+
+    y_class = df["is_fast_track"].astype(int)
+    y_reg = np.log1p(df["wait_days"])
+    valid = created.notna() & df["wait_days"].notna() & df["is_fast_track"].notna()
+    X, y_class, y_reg, filed_years = X[valid], y_class[valid], y_reg[valid], filed_years[valid]
+
+    te = filed_years > VAL_CUTOFF_YEAR
+    tr_review = (filed_years <= TRAIN_CUTOFF_YEAR) & (y_class == 0)
+    tr_days = np.expm1(y_reg[tr_review])
+    baseline_days = (
+        {"mean": float(tr_days.mean()), "median": float(tr_days.median())}
+        if int(tr_review.sum())
+        else None
+    )
+    return eval_models(
+        X[te], y_class[te], y_reg[te], clf, reg,
+        feature_names=list(X.columns),
+        baseline_days=baseline_days,
+        filed_years_test=filed_years[te],
+    )
+
+
+def load_models() -> Tuple[XGBClassifier, XGBRegressor, Dict[str, Any]]:
+    for p in (STAGE_A_MODEL, STAGE_B_MODEL, ENCODER_FILE):
+        if not p.exists():
+            raise FileNotFoundError(
+                f"Model file not found: {p}\nRun `civicflow train` first."
+            )
+    clf = joblib.load(STAGE_A_MODEL)
+    reg = joblib.load(STAGE_B_MODEL)
+    encoders = joblib.load(ENCODER_FILE)
+    return clf, reg, encoders
