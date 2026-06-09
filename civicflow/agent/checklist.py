@@ -1,7 +1,9 @@
 # Honolulu DPP building-permit submittal requirements
 
 from __future__ import annotations
+
 from typing import Any, Dict, List, Set
+
 
 # Permit type / category constants
 
@@ -246,3 +248,61 @@ REQUIREMENTS: List[Dict[str, Any]] = [
 ]
 
 
+# Helper: get requirements that apply to a given permit
+
+
+def get_applicable_requirements(permit: Dict[str, Any]) -> List[Dict[str, Any]]:
+    # Build set of active categories for this permit
+    active: Set[str] = set()
+
+    # Residential / commercial
+    cr = str(permit.get("commercialresidential", "")).strip()
+    if cr:
+        active.add(cr)
+        if cr == "Residential":
+            active.update(RESIDENTIAL)
+        elif cr == "Commercial":
+            active.update(COMMERCIAL)
+
+    # Work type flags
+    flag_map = {
+        "newbuilding": NEW_BLDG,
+        "addition": ADDITION,
+        "alteration": ALTERATION,
+        "solar": SOLAR,
+        "solarvpinstallation": SOLAR,
+        "electricalwork": ELECTRICAL,
+        "plumbingwork": PLUMBING,
+        "demolition": DEMOLITION,
+        "pool": POOL,
+        "fence": FENCE,
+    }
+    for flag, cats in flag_map.items():
+        val = permit.get(flag)
+        if val is True or str(val).upper() in ("Y", "TRUE", "1", "YES"):
+            active.update(cats)
+
+    # Infer categories from permit-type text too
+    # This only widens the active set
+    permit_type_text = str(permit.get("buildingpermittype", "")).lower()
+    type_keyword_map = {
+        "new building": NEW_BLDG,
+        "addition": ADDITION,
+        "alteration": ALTERATION,
+        "demolition": DEMOLITION,
+        "solar": SOLAR,
+        "pool": POOL,
+        "fence": FENCE,
+        "electrical": ELECTRICAL,
+        "plumbing": PLUMBING,
+    }
+    for keyword, cats in type_keyword_map.items():
+        if keyword in permit_type_text:
+            active.update(cats)
+
+    result = []
+    for req in REQUIREMENTS:
+        scope: Set[str] = req["applies_to"]
+        if not scope or scope & active:   # ALL (empty set) or overlap
+            result.append(req)
+    return result
