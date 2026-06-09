@@ -142,7 +142,7 @@ def train(
 
     # Stage A: fast-track classifier
     clf = XGBClassifier(
-        n_estimators=300,
+        n_estimators=400,
         max_depth=6,
         learning_rate=0.05,
         subsample=0.8,
