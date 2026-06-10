@@ -64,3 +64,32 @@ class RequirementsReport:
         return "\n".join(lines)
 
 
+# Helpers
+
+
+def _coerce_money(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(str(value).replace("$", "").replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _overall_status(
+    findings: List[Finding], requirements: List[Dict[str, Any]]
+) -> str:
+    required_by_id = {
+        requirement["id"]: requirement.get("required", True)
+        for requirement in requirements
+    }
+    if any(
+        finding.status == "FAIL" and required_by_id.get(finding.req_id, True)
+        for finding in findings
+    ):
+        return "INCOMPLETE"
+    if any(finding.status in {"FAIL", "FLAG"} for finding in findings):
+        return "REVIEW"
+    return "READY"
+
+
