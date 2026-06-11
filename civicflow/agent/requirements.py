@@ -1,13 +1,16 @@
 # Requirements checker: deterministic metadata mode plus optional vision review
 
 from __future__ import annotations
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
-from civicflow.agent.checklist import REQUIREMENTS, get_applicable_requirements
+
 import base64
 import json
 import re
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from civicflow.agent.checklist import REQUIREMENTS, get_applicable_requirements
 from civicflow.config import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_TIMEOUT, VISION_MAX_PAGES
 
 # Try to import the OpenAI SDK; degrade gracefully if not available or no key
@@ -401,3 +404,38 @@ def _llm_check(
     )
 
 
+# Public entry point
+
+
+def check_permit(
+    permit: Dict[str, Any],
+    plan_paths: Optional[List[str | Path]] = None,
+) -> RequirementsReport:
+    has_key = bool(OPENAI_API_KEY)
+    has_plans = bool(plan_paths)
+
+    if not _OPENAI_AVAILABLE:
+        report = _deterministic_check(permit)
+        report.warnings.append(
+            "openai package not installed; metadata-only mode. "
+            "Run: pip install openai"
+        )
+        return report
+
+    if not has_key:
+        report = _deterministic_check(permit)
+        report.warnings.append(
+            "OPENAI_API_KEY not set; metadata-only mode. "
+            "Add it to .env to enable full vision review."
+        )
+        return report
+
+    if not has_plans:
+        report = _deterministic_check(permit)
+        report.warnings.append(
+            "No plan files provided; metadata-only mode. "
+            "Use --plans <file.pdf> to enable vision review."
+        )
+        return report
+
+    return _llm_check(permit, [Path(p) for p in plan_paths])
