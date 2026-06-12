@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import List, Optional
 import typer
 from rich.console import Console
+from rich.table import Table
 
 app = typer.Typer(
     name="civicflow",
@@ -152,5 +153,85 @@ def features(
     console.print(f"  Feature matrix: {X.shape[1]} features x {len(X):,} rows")
     console.print(f"\n[green]OK[/green] Saved features -> {out_path}")
     console.print(f"[green]OK[/green] Saved encoders -> {ENCODER_FILE}")
+
+
+# train
+
+
+@app.command(help="Train the two-stage delay model.")
+def train(
+    src: Path = typer.Option(
+        None, "--features", help="Path to features.parquet. Defaults to models/features.parquet"
+    ),
+) -> None:
+    import pandas as pd
+
+    from civicflow.config import FEATURES_PARQUET, LEAKAGE_COLS, PREFILING_EXCLUDED_COLS
+    from civicflow.model import save_models
+    from civicflow.model import train as _train
+
+    feat_path = src or FEATURES_PARQUET
+
+    if not feat_path.exists():
+        console.print(f"[red]Error:[/red] {feat_path} not found. Run `civicflow features` first.")
+        raise typer.Exit(1)
+
+    console.print("[bold cyan]CivicFlow: train[/bold cyan]")
+    console.print(f"  Features: {feat_path}\n")
+
+    df = pd.read_parquet(feat_path)
+
+    # Drop the attached training targets / identifiers plus any leakage or
+    # pre-filing-excluded columns (defense-in-depth for stale features.parquet)
+    meta_only = ["wait_days", "wait_days_raw", "is_fast_track",
+                 "buildingpermitno", "createddate"]
+    drop_cols = [
+        c for c in LEAKAGE_COLS + PREFILING_EXCLUDED_COLS + meta_only
+        if c in df.columns
+    ]
+
+    # Extract targets before dropping
+    y_class = df["is_fast_track"].astype(int)
+    y_reg = df["wait_days"].map(__import__("numpy").log1p)
+
+    # Drop rows with unparseable createddate or missing targets; they have no
+    # valid training chronology -- in practice this affects a handful of data errors
+    created = pd.to_datetime(df["createddate"], errors="coerce")
+    valid_mask = created.notna() & df["wait_days"].notna() & df["is_fast_track"].notna()
+    n_dropped = (~valid_mask).sum()
+    if n_dropped:
+        console.print(f"[yellow]WARN[/yellow] Dropping {n_dropped:,} rows with missing createddate or targets.")
+        df = df.loc[valid_mask].copy()
+        y_class = y_class.loc[valid_mask]
+        y_reg = y_reg.loc[valid_mask]
+        created = created.loc[valid_mask]
+    # filed_year was removed as a feature (OOD extrapolation risk); derive from createddate
+    filed_years = created.dt.year.astype(int)
+
+    X = df.drop(columns=drop_cols, errors="ignore")
+
+    console.print(f"  Feature matrix shape: {X.shape}")
+    console.print(f"  Training ...")
+
+    import joblib
+    from civicflow.config import ENCODER_FILE
+
+    if not ENCODER_FILE.exists():
+        console.print(f"[red]Error:[/red] {ENCODER_FILE} not found. Run `civicflow features` first.")
+        raise typer.Exit(1)
+    encoders = joblib.load(ENCODER_FILE)
+    clf, reg, metrics = _train(X, y_class, y_reg, filed_years, verbose=True)
+    save_models(clf, reg, encoders, metrics)
+
+    # Pretty metrics table
+    t = Table(title="Test-set Metrics", show_lines=True)
+    t.add_column("Stage", style="cyan")
+    t.add_column("Metric", style="white")
+    t.add_column("Value", style="green")
+    t.add_row("Stage A", "ROC-AUC", f"{metrics['stage_a_auc']:.4f}")
+    t.add_row("Stage A", "Avg Precision", f"{metrics['stage_a_ap']:.4f}")
+    t.add_row("Stage B", "MAE (days)", f"{metrics['stage_b_mae']:.1f}")
+    t.add_row("Stage B", "Median-AE (days)", f"{metrics['stage_b_median_ae']:.1f}")
+    console.print(t)
 
 
