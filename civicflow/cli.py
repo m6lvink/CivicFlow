@@ -1,13 +1,15 @@
 # Typer CLI for the CivicFlow pipeline and API server
 
 from __future__ import annotations
+
 import json
 from pathlib import Path
 from typing import List, Optional
+
 import typer
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
+from rich.table import Table
 
 app = typer.Typer(
     name="civicflow",
@@ -470,3 +472,33 @@ def eval(
         console.print(tb)
 
 
+# serve
+
+
+@app.command(help="Start the FastAPI web service.")
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host."),
+    port: int = typer.Option(8000, "--port", help="Bind port."),
+    reload: bool = typer.Option(False, "--reload", help="Enable auto-reload (dev mode)."),
+) -> None:
+    try:
+        import uvicorn
+    except ImportError:
+        console.print("[red]Error:[/red] uvicorn is not installed. Run: pip install uvicorn[standard]")
+        raise typer.Exit(1)
+
+    console.print(f"[bold cyan]CivicFlow: serve[/bold cyan]")
+    console.print(f"  Listening on http://{host}:{port}")
+    console.print(f"  OpenAPI docs: http://{host}:{port}/docs\n")
+    uvicorn.run("civicflow.api:app", host=host, port=port, reload=reload)
+
+
+# Entry point
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()
