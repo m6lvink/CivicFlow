@@ -15,6 +15,14 @@ from civicflow.config import (
     OPENAI_DAILY_CALLS,
     RATE_LIMIT_PER_MIN,
 )
+import time
+import uuid
+from collections import defaultdict, deque
+from datetime import datetime, timezone
+from threading import Lock
+from typing import Any, Dict, List, Optional
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
 
 logger = logging.getLogger(__name__)
 
@@ -75,5 +83,102 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-API-Key"],
     expose_headers=["X-Request-ID"],
 )
+
+
+# Security primitives: request IDs, generic errors, auth, rate limiting, budgets
+
+
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    request_id = uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    try:
+        response = await call_next(request)
+    except Exception:  # Unhandled -> generic, no leak
+        logger.exception("Unhandled error (request %s)", request_id)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Internal server error (request {request_id})"},
+            headers={"X-Request-ID": request_id},
+        )
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+def _http_error(status_code: int, detail: str, request: Request) -> HTTPException:
+    rid = getattr(request.state, "request_id", "-")
+    return HTTPException(status_code=status_code, detail=f"{detail} (request {rid})")
+
+
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def require_api_key(request: Request, api_key: Optional[str] = Depends(_api_key_header)) -> None:
+    if not API_KEYS:
+        return
+    if api_key not in API_KEYS:
+        raise _http_error(401, "Missing or invalid API key.", request)
+
+
+class _RateLimiter:
+    _MAX_IDENTITIES = 50_000
+
+    def __init__(self) -> None:
+        self._hits: Dict[str, deque] = defaultdict(deque)
+        self._lock = Lock()
+
+    def check(self, identity: str, limit_per_min: int) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            dq = self._hits[identity]
+            while dq and dq[0] <= now - 60.0:
+                dq.popleft()
+            # Bound memory: drop idle identities if the table grows too large
+            if len(self._hits) > self._MAX_IDENTITIES:
+                for k in [k for k, d in self._hits.items() if not d and k != identity]:
+                    del self._hits[k]
+            if len(dq) >= limit_per_min:
+                return False
+            dq.append(now)
+            return True
+
+
+_rate_limiter = _RateLimiter()
+
+
+def rate_limit(request: Request, api_key: Optional[str] = Depends(_api_key_header)) -> None:
+    if api_key and api_key in API_KEYS:
+        identity = api_key
+    else:
+        identity = request.client.host if request.client else "anonymous"
+    from civicflow import config as _cfg  # Read limit dynamically (test-patchable)
+    if not _rate_limiter.check(identity, _cfg.RATE_LIMIT_PER_MIN):
+        raise _http_error(429, "Rate limit exceeded; slow down.", request)
+
+
+# Combined dependency for protected data endpoints; rate-limit first so that
+# unauthenticated/invalid-key attempts are throttled too
+_protected = [Depends(rate_limit), Depends(require_api_key)]
+
+
+class _VisionBudget:
+    def __init__(self) -> None:
+        self._day = datetime.now(timezone.utc).date()
+        self._count = 0
+        self._lock = Lock()
+
+    def allow(self) -> bool:
+        from civicflow import config as _cfg
+        with self._lock:
+            today = datetime.now(timezone.utc).date()
+            if today != self._day:
+                self._day, self._count = today, 0
+            if self._count >= _cfg.OPENAI_DAILY_CALLS:
+                return False
+            self._count += 1
+            return True
+
+
+_vision_budget = _VisionBudget()
 
 
