@@ -367,3 +367,106 @@ def check(
         console.print(f"[yellow]WARN {w}[/yellow]")
 
 
+# eval
+
+
+def _fmt(v, nd=4):
+    try:
+        if v is None:
+            return "--"
+        fv = float(v)
+        return "--" if fv != fv else f"{fv:.{nd}f}"  # NaN check
+    except (TypeError, ValueError):
+        return str(v)
+
+
+@app.command(help="Report metrics on the held-out test set.")
+def eval(
+    cached: bool = typer.Option(
+        False, "--cached", help="Read the saved metrics.json instead of recomputing."
+    ),
+) -> None:
+    from civicflow.config import MODELS_DIR, FEATURES_PARQUET
+
+    if not cached and FEATURES_PARQUET.exists():
+        from civicflow.model import evaluate_saved, write_model_card
+        try:
+            m = evaluate_saved()
+        except FileNotFoundError as exc:
+            console.print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(1)
+        write_model_card(m, MODELS_DIR / "model_card.json")
+        # Refresh metrics.json too so /metrics stays consistent
+        from civicflow.model import _json_safe
+        (MODELS_DIR / "metrics.json").write_text(
+            json.dumps(_json_safe(m), indent=2), encoding="utf-8"
+        )
+    else:
+        metrics_file = MODELS_DIR / "metrics.json"
+        if not metrics_file.exists():
+            console.print("[red]Error:[/red] No metrics.json found. Run `civicflow train` first.")
+            raise typer.Exit(1)
+        with open(metrics_file, encoding="utf-8") as f:
+            m = json.load(f)
+
+    t = Table(title="CivicFlow Model Evaluation (held-out test set)", show_lines=True)
+    t.add_column("Stage", style="cyan")
+    t.add_column("Metric", style="white")
+    t.add_column("Value", style="green bold")
+
+    t.add_row("Stage A: Fast-track classifier", "ROC-AUC", _fmt(m.get("stage_a_auc")))
+    t.add_row("Stage A: Fast-track classifier", "ROC-AUC (route ablated)", _fmt(m.get("stage_a_auc_route_ablated")))
+    t.add_row("Stage A: Fast-track classifier", "Avg Precision", _fmt(m.get("stage_a_ap")))
+    t.add_row("Stage B: Duration regressor", "MAE (days)", _fmt(m.get("stage_b_mae"), 1))
+    t.add_row("Stage B: Duration regressor", "Median-AE (days)", _fmt(m.get("stage_b_median_ae"), 1))
+    t.add_row("Stage B: Duration regressor", "Pred bias (days)", _fmt(m.get("stage_b_pred_bias_days"), 1))
+    t.add_row("Test set", "N total", str(m.get("n_test", "--")))
+    t.add_row("Test set", "N review-track", str(m.get("n_review_test", "--")))
+    console.print(t)
+
+    # Honesty harness: baselines + verdict
+    b = m.get("stage_b_baselines") or {}
+    if b:
+        tb0 = Table(title="Stage B vs naive baselines (review-track)", show_lines=False)
+        tb0.add_column("Predictor", style="cyan")
+        tb0.add_column("MAE (days)", style="white")
+        tb0.add_row("Model", _fmt(m.get("stage_b_mae"), 1))
+        for name in ("mean", "median"):
+            if f"const_{name}_mae" in b:
+                tb0.add_row(
+                    f"Constant train-{name} ({_fmt(b.get(f'const_{name}_value'),0)})",
+                    _fmt(b.get(f"const_{name}_mae"), 1),
+                )
+        console.print(tb0)
+        beats = b.get("model_beats_best_constant")
+        if beats is False:
+            console.print("[red]WARN: Stage B does NOT beat a constant baseline; the delay regressor has little/no skill.[/red]")
+        elif beats is True:
+            console.print("[green]Stage B beats the best constant baseline.[/green]")
+
+    by_year = m.get("stage_b_mae_by_year") or {}
+    if by_year:
+        ty = Table(title="Stage B MAE by filing year", show_lines=False)
+        ty.add_column("Year", style="cyan")
+        ty.add_column("MAE (days)", style="white")
+        for yr in sorted(by_year):
+            ty.add_row(yr, _fmt(by_year[yr], 1))
+        console.print(ty)
+
+    if m.get("stage_a_top_features"):
+        ta = Table(title="Stage A: Top Features", show_lines=False)
+        ta.add_column("Feature", style="cyan")
+        ta.add_column("Importance", style="white")
+        for f in m["stage_a_top_features"][:8]:
+            ta.add_row(f["feature"], f"{f['importance']:.4f}")
+        console.print(ta)
+
+    if m.get("stage_b_top_features"):
+        tb = Table(title="Stage B: Top Features", show_lines=False)
+        tb.add_column("Feature", style="cyan")
+        tb.add_column("Importance", style="white")
+        for f in m["stage_b_top_features"][:8]:
+            tb.add_row(f["feature"], f"{f['importance']:.4f}")
+        console.print(tb)
+
+
