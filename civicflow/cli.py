@@ -7,6 +7,7 @@ from typing import List, Optional
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.panel import Panel
 
 app = typer.Typer(
     name="civicflow",
@@ -233,5 +234,59 @@ def train(
     t.add_row("Stage B", "MAE (days)", f"{metrics['stage_b_mae']:.1f}")
     t.add_row("Stage B", "Median-AE (days)", f"{metrics['stage_b_median_ae']:.1f}")
     console.print(t)
+
+
+# predict
+
+
+@app.command(help="Predict delay for one permit JSON.")
+def predict(
+    permit_file: Optional[Path] = typer.Option(
+        None, "--permit", help="Path to permit JSON file."
+    ),
+    json_str: Optional[str] = typer.Option(
+        None, "--json", help="Permit data as inline JSON string."
+    ),
+) -> None:
+    from civicflow.config import ENCODER_FILE
+    from civicflow.features import encode_for_predict
+    from civicflow.model import load_models
+    from civicflow.model import predict as _predict
+
+    if not permit_file and not json_str:
+        console.print("[red]Error:[/red] Provide --permit <file.json> or --json '<json>'.")
+        raise typer.Exit(1)
+
+    permit = _load_permit_json(permit_file, json_str)
+
+    console.print("[bold cyan]CivicFlow: predict[/bold cyan]\n")
+
+    clf, reg, encoders = load_models()
+    X_row = encode_for_predict(permit, encoders)
+    result = _predict(X_row, clf, reg, feature_names=list(X_row.columns))
+
+    # Output panel
+    band_color = {
+        "Fast": "green",
+        "Normal": "yellow",
+        "Slow": "orange1",
+        "High-risk": "red",
+    }.get(result.risk_band, "white")
+
+    panel_text = (
+        f"Expected wait:   [bold]{result.expected_wait_days:.0f} days[/bold]\n"
+        f"Risk band:       [{band_color}][bold]{result.risk_band}[/bold][/{band_color}]\n"
+        f"Fast-track prob: {result.fast_track_probability:.1%}\n"
+        f"Confidence range: {result.confidence_low:.0f}-{result.confidence_high:.0f} days\n"
+    )
+    console.print(Panel(panel_text, title="Delay Forecast", border_style=band_color))
+
+    if result.top_factors:
+        t = Table(title="Top Delay Drivers", show_lines=False)
+        t.add_column("Feature", style="cyan")
+        t.add_column("Importance", style="white")
+        for f in result.top_factors[:6]:
+            t.add_row(f["feature"], f"{f['importance']:.4f}")
+        console.print(t)
 
 
