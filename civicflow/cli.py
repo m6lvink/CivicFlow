@@ -290,3 +290,80 @@ def predict(
         console.print(t)
 
 
+# check
+
+
+@app.command(help="Check a permit against the DPP checklist.")
+def check(
+    permit_file: Optional[Path] = typer.Option(
+        None, "--permit", help="Path to permit JSON file."
+    ),
+    json_str: Optional[str] = typer.Option(
+        None, "--json", help="Permit data as inline JSON string."
+    ),
+    plans: Optional[List[Path]] = typer.Option(
+        None, "--plans", help="Plan PDF or image files to review (can specify multiple)."
+    ),
+    output_json: bool = typer.Option(
+        False, "--output-json", help="Print full JSON report instead of table."
+    ),
+) -> None:
+    from civicflow.agent.requirements import check_permit
+
+    if not permit_file and not json_str:
+        console.print("[red]Error:[/red] Provide --permit <file.json> or --json '<json>'.")
+        raise typer.Exit(1)
+
+    permit = _load_permit_json(permit_file, json_str)
+
+    # Suppress the decorative header in JSON mode so stdout is pure JSON
+    if not output_json:
+        console.print("[bold cyan]CivicFlow: check[/bold cyan]\n")
+
+    report = check_permit(permit, plan_paths=plans)
+
+    if output_json:
+        # Plain stdout (not the force_terminal Rich console) so the output is
+        # clean, parseable JSON when piped to jq / another program
+        print(json.dumps(report.as_dict(), indent=2))
+        return
+
+    # Rich table
+    status_color = {"READY": "green", "REVIEW": "yellow", "INCOMPLETE": "red"}.get(
+        report.overall_status, "white"
+    )
+    console.print(
+        Panel(
+            f"[bold]{report.permit_summary}[/bold]\n"
+            f"Vision review: {'Yes' if not report.metadata_mode else 'No (metadata only)'}",
+            title="Permit Summary",
+        )
+    )
+
+    t = Table(title="Requirements Check", show_lines=True)
+    t.add_column("ID", style="dim", width=8)
+    t.add_column("Status", width=10)
+    t.add_column("Description")
+    t.add_column("Rationale")
+
+    icon_map = {"PASS": "OK", "FLAG": "WARN", "FAIL": "FAIL", "N/A": "--"}
+    color_map = {"PASS": "green", "FLAG": "yellow", "FAIL": "red", "N/A": "dim"}
+    for f in report.findings:
+        icon = icon_map.get(f.status, "?")
+        color = color_map.get(f.status, "white")
+        t.add_row(
+            f.req_id,
+            f"[{color}]{icon} {f.status}[/{color}]",
+            f.description[:60],
+            f.rationale[:60] if f.rationale else "",
+        )
+    console.print(t)
+
+    console.print(
+        f"\nOverall: [{status_color}][bold]{report.overall_status}[/bold][/{status_color}]"
+    )
+
+    for w in report.warnings:
+        console.print(f"[yellow]WARN {w}[/yellow]")
+
+
