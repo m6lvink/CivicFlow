@@ -23,6 +23,10 @@ from threading import Lock
 from typing import Any, Dict, List, Optional
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
+import json
+import tempfile
+from pathlib import Path
+from pydantic import BaseModel, ConfigDict
 
 logger = logging.getLogger(__name__)
 
@@ -180,5 +184,78 @@ class _VisionBudget:
 
 
 _vision_budget = _VisionBudget()
+
+
+# Request / response models
+
+
+class PermitModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    buildingpermittype: Optional[str] = None
+    commercialresidential: Optional[str] = None
+    proposeduse: Optional[str] = None
+    estimatedvalueofwork: Optional[float] = None
+    jobaddress: Optional[str] = None
+    applicant: Optional[str] = None
+    planmaker: Optional[str] = None
+    solar: Optional[Any] = None
+    newbuilding: Optional[Any] = None
+    alteration: Optional[Any] = None
+    electricalwork: Optional[Any] = None
+
+
+# Internal helpers
+
+
+def _require_models(request: Request) -> tuple:
+    if not request.app.state.models_loaded:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Model files not loaded. "
+                "Run `civicflow train` then restart the server."
+            ),
+        )
+    return (
+        request.app.state.clf,
+        request.app.state.reg,
+        request.app.state.encoders,
+    )
+
+
+_MAX_PLAN_BYTES = 50 * 1024 * 1024  # 50 MB per uploaded plan file
+
+
+async def _save_plan_uploads(
+    plans: List[UploadFile], request: Request, temp_paths: List[Path]
+) -> None:
+    for upload in plans:
+        suffix = Path(upload.filename or "").suffix or ".bin"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            temp_paths.append(Path(tmp.name))
+            written = 0
+            while True:
+                chunk = await upload.read(1024 * 1024)  # 1 MB
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > _MAX_PLAN_BYTES:
+                    raise _http_error(
+                        413,
+                        f"Plan file '{upload.filename}' exceeds the 50 MB limit.",
+                        request,
+                    )
+                tmp.write(chunk)
+
+
+def _parse_permit_text(text: str) -> Dict[str, Any]:
+    try:
+        permit = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON: {exc}") from exc
+    if not isinstance(permit, dict):
+        raise ValueError("Permit JSON must be a JSON object ({...}), not an array or scalar.")
+    return permit
 
 
