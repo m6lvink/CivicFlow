@@ -259,3 +259,88 @@ def _parse_permit_text(text: str) -> Dict[str, Any]:
     return permit
 
 
+# Endpoints
+
+
+@app.get(
+    "/health",
+    summary="Legacy health check",
+    description="Return service status and whether the model files are loaded.",
+)
+def health(request: Request) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "models_loaded": request.app.state.models_loaded,
+    }
+
+
+@app.get(
+    "/live",
+    summary="Liveness probe",
+    description="Always returns 200 while the process is up.",
+)
+def live() -> Dict[str, Any]:
+    return {"status": "alive"}
+
+
+@app.get(
+    "/ready",
+    summary="Readiness probe",
+    description="Return 200 only when the model files are loaded, otherwise 503.",
+)
+def ready(request: Request) -> JSONResponse:
+    if request.app.state.models_loaded:
+        return JSONResponse(status_code=200, content={"status": "ready"})
+    return JSONResponse(status_code=503, content={"status": "not_ready"})
+
+
+@app.get(
+    "/metrics",
+    summary="Last training run metrics",
+    description="Return metrics.json from the last training run.",
+    dependencies=_protected,
+)
+def metrics() -> Dict[str, Any]:
+    metrics_file = MODELS_DIR / "metrics.json"
+    if not metrics_file.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="No metrics.json found. Run `civicflow train` first.",
+        )
+    with open(metrics_file, encoding="utf-8") as f:
+        return json.load(f)
+
+
+# Largest categorical cardinality still offered as a dropdown; bigger sets
+# (e.g. proposeduse with ~10k free-text values) are reported as high-cardinality
+_SCHEMA_MAX_CATEGORICAL = 60
+
+
+@app.get(
+    "/schema",
+    summary="Trained input schema (encoder categories)",
+    description="Expose trained categorical, flag, and numeric input schema.",
+    dependencies=_protected,
+)
+def schema(request: Request) -> Dict[str, Any]:
+    _, _, encoders = _require_models(request)
+
+    enc = encoders["ordinal_encoder"]
+    cat_cols = encoders["cat_cols"]
+    categorical: Dict[str, List[str]] = {}
+    high_cardinality: Dict[str, int] = {}
+    for col, values in zip(cat_cols, enc.categories_):
+        offered = [str(v) for v in values if str(v) != "Unknown"]
+        if len(offered) <= _SCHEMA_MAX_CATEGORICAL:
+            categorical[col] = offered
+        else:
+            high_cardinality[col] = len(offered)
+
+    return {
+        "categorical": categorical,
+        "high_cardinality": high_cardinality,
+        "flags": list(encoders.get("flag_cols", [])),
+        "numeric": list(encoders.get("num_cols", [])),
+    }
+
+
