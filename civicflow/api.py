@@ -1,11 +1,26 @@
 # FastAPI service for the delay predictor and requirements agent
 
 from __future__ import annotations
+
+import json
 import logging
+import tempfile
+import time
+import uuid
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Lock
+from typing import Any, Dict, List, Optional
+
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+
 from civicflow.config import (
     ALLOWED_HOSTS,
     API_KEYS,
@@ -15,19 +30,7 @@ from civicflow.config import (
     OPENAI_DAILY_CALLS,
     RATE_LIMIT_PER_MIN,
 )
-import time
-import uuid
-from collections import defaultdict, deque
-from datetime import datetime, timezone
-from threading import Lock
-from typing import Any, Dict, List, Optional
-from fastapi.responses import JSONResponse
-from fastapi.security import APIKeyHeader
-import json
-import tempfile
-from pathlib import Path
 from pydantic import BaseModel, ConfigDict
-from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
@@ -439,3 +442,50 @@ async def check(
     return report.as_dict()
 
 
+@app.post(
+    "/extract",
+    summary="Extract permit fields from uploaded documents",
+    description="Extract structured permit fields from uploaded documents.",
+    dependencies=_protected,
+)
+async def extract(
+    request: Request,
+    plans: Optional[List[UploadFile]] = None,
+) -> Dict[str, Any]:
+    from civicflow import config as _cfg
+    from civicflow.agent.extract import _OPENAI_AVAILABLE, extract_permit_fields
+
+    _, _, encoders = _require_models(request)
+
+    if not plans:
+        raise _http_error(400, "At least one document file is required.", request)
+    if len(plans) > MAX_PLAN_FILES:
+        raise _http_error(400, f"Too many plan files (max {MAX_PLAN_FILES}).", request)
+    if not (_cfg.OPENAI_API_KEY and _OPENAI_AVAILABLE):
+        raise _http_error(
+            503, "Document extraction requires OPENAI_API_KEY on the server.", request
+        )
+    if not _vision_budget.allow():
+        raise _http_error(429, "Daily vision budget exhausted; try again tomorrow.", request)
+
+    temp_paths: List[Path] = []
+    try:
+        await _save_plan_uploads(plans, request, temp_paths)
+        # Off the event loop: PDF rendering + the OpenAI call are blocking
+        fields, warnings = await run_in_threadpool(
+            extract_permit_fields, temp_paths, encoders
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        rid = getattr(request.state, "request_id", "-")
+        logger.exception("Error during extract (request %s)", rid)
+        raise _http_error(502, "Document extraction failed.", request) from exc
+    finally:
+        for p in temp_paths:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    return {"fields": fields, "warnings": warnings}
