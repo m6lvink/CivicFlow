@@ -27,6 +27,7 @@ import json
 import tempfile
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
@@ -342,5 +343,99 @@ def schema(request: Request) -> Dict[str, Any]:
         "flags": list(encoders.get("flag_cols", [])),
         "numeric": list(encoders.get("num_cols", [])),
     }
+
+
+@app.post(
+    "/predict",
+    summary="Predict permit delay",
+    description="Predict the expected wait time for one permit.",
+    dependencies=_protected,
+)
+def predict(permit: PermitModel, request: Request) -> Dict[str, Any]:
+    from civicflow.features import encode_for_predict
+    from civicflow.model import predict as _predict
+
+    clf, reg, encoders = _require_models(request)
+    permit_dict = permit.model_dump(exclude_none=True)
+
+    try:
+        X_row = encode_for_predict(permit_dict, encoders)
+        result = _predict(X_row, clf, reg, feature_names=list(X_row.columns))
+    except Exception as exc:
+        rid = getattr(request.state, "request_id", "-")
+        logger.exception("Error during predict (request %s)", rid)
+        raise _http_error(500, "Internal error during prediction.", request) from exc
+
+    return result.as_dict()
+
+
+@app.post(
+    "/check",
+    summary="Check permit against DPP checklist",
+    description="Check permit data against the Honolulu DPP submittal checklist.",
+    dependencies=_protected,
+)
+async def check(
+    request: Request,
+    permit: str = Form(
+        ...,
+        description="Permit data as a JSON string (same fields as /predict).",
+    ),
+    plans: Optional[List[UploadFile]] = None,
+) -> Dict[str, Any]:
+    from civicflow.agent.requirements import _OPENAI_AVAILABLE, check_permit
+
+    # Parse permit JSON from the form field
+    try:
+        permit_dict = _parse_permit_text(permit)
+    except ValueError as exc:
+        raise _http_error(400, "Invalid permit JSON.", request) from exc
+
+    if plans and len(plans) > MAX_PLAN_FILES:
+        raise _http_error(
+            400, f"Too many plan files (max {MAX_PLAN_FILES}).", request
+        )
+
+    # Cost guard: over budget, run metadata-only instead of spending
+    # Only consume budget when files and OpenAI are both present
+    from civicflow import config as _cfg
+
+    budget_exhausted = False
+    vision_possible = bool(plans) and bool(_cfg.OPENAI_API_KEY) and _OPENAI_AVAILABLE
+    if vision_possible and not _vision_budget.allow():
+        plans = None
+        budget_exhausted = True
+
+    # Write uploaded plan files to temp paths (deleted in finally)
+    temp_paths: List[Path] = []
+    try:
+        if plans:
+            await _save_plan_uploads(plans, request, temp_paths)
+
+        # Run the synchronous PDF/OpenAI work off the event loop so a slow vision
+        # call cannot block the worker (and its health probes)
+        report = await run_in_threadpool(
+            check_permit, permit_dict, plan_paths=temp_paths if temp_paths else None
+        )
+        if budget_exhausted:
+            report.warnings.insert(
+                0,
+                "Daily vision-review budget exhausted; ran metadata-only check; "
+                "plan files were not reviewed.",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        rid = getattr(request.state, "request_id", "-")
+        logger.exception("Error during check (request %s)", rid)
+        raise _http_error(500, "Internal error during check.", request) from exc
+    finally:
+        for p in temp_paths:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    return report.as_dict()
 
 
