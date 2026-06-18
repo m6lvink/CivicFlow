@@ -93,3 +93,66 @@ planned but not yet a model input.
 
 ---
 
+## Requirements agent (`check`)
+
+Grades the permit against the **Honolulu DPP submittal checklist** (encoded in `civicflow/agent/checklist.py`).
+
+**Without `--plans`**: deterministic metadata check (no API key needed).
+
+**With `--plans <file.pdf>`**: sends plan pages to **gpt-4o** vision for architectural completeness review (requires `OPENAI_API_KEY`).
+
+Status codes: `PASS` / `FLAG` (needs verification) / `FAIL` (clearly missing).
+
+---
+
+## Web API
+
+Start the FastAPI server after training:
+
+```powershell
+civicflow serve              # http://127.0.0.1:8000
+civicflow serve --port 8080  # custom port
+civicflow serve --reload     # dev mode (auto-restart on code changes)
+```
+
+Interactive docs: `http://127.0.0.1:8000/docs`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET`  | `/health` | Legacy health check; reports `models_loaded` |
+| `GET`  | `/live` | Liveness probe; always 200 while the process is up |
+| `GET`  | `/ready` | Readiness probe; 200 only when models are loaded, else 503 |
+| `GET`  | `/metrics` | Last training run metrics (Stage A AUC, Stage B MAE, ...) |
+| `GET`  | `/schema` | Exact trained input categories + flag/numeric field names |
+| `POST` | `/predict` | JSON permit body -> delay forecast |
+| `POST` | `/check` | Multipart: `permit` form field (JSON) + optional `plans` file uploads -> checklist report |
+| `POST` | `/extract` | Multipart: `plans` file uploads -> permit fields read from the documents via gpt-4o vision (requires `OPENAI_API_KEY`) |
+
+**Authentication & limits:** when `CIVICFLOW_API_KEYS` is set, the data endpoints
+(`/metrics`, `/schema`, `/predict`, `/check`, `/extract`) require a matching `X-API-Key` header;
+the probes (`/health`, `/live`, `/ready`) stay open. All data endpoints are rate-limited per
+identity (`CIVICFLOW_RATE_LIMIT_PER_MIN`), and `/check` / `/extract` are bounded by a per-day
+OpenAI vision budget and a max plan-file count. See `.env.example` for the full list.
+
+**`/predict` example:**
+```bash
+curl -X POST http://127.0.0.1:8000/predict \
+  -H "Content-Type: application/json" \
+  -d @examples/permit_solar.json
+```
+
+**`/check` example (metadata only):**
+```bash
+curl -X POST http://127.0.0.1:8000/check \
+  -F "permit=$(cat examples/permit_solar.json)"
+```
+
+**`/check` with plan upload (triggers gpt-4o vision if `OPENAI_API_KEY` is set):**
+```bash
+curl -X POST http://127.0.0.1:8000/check \
+  -F "permit=$(cat examples/permit_solar.json)" \
+  -F "plans=@myplans.pdf"
+```
+
+---
+
