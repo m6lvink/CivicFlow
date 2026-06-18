@@ -32,3 +32,64 @@ duration (Stage B) is hard with pre-filing fields alone, and the model card refl
 
 ---
 
+## Quick start
+
+```powershell
+# 1. Install
+pip install -e .
+
+# 2. Place the raw CSV
+#    data/permits_raw.csv  (the Honolulu permits export, ~321 MB)
+
+# 3. Copy .env.example -> .env and fill in OPENAI_API_KEY (needed for 'check --plans')
+copy .env.example .env
+
+# 4. Build the pipeline
+civicflow clean          # 432K rows parsed -> models/clean.parquet
+civicflow features       # contractor scores + feature matrix
+civicflow train          # two-stage model -> models/
+
+# 5. Use it
+civicflow predict --permit examples/permit_solar.json
+civicflow predict --permit examples/permit_new_building.json
+civicflow check  --permit examples/permit_solar.json
+civicflow check  --permit examples/permit_solar.json --plans myplans.pdf
+civicflow eval   # metrics report
+```
+
+---
+
+## Predict input format
+
+Pass any subset of these fields as JSON. Missing fields fall back to training-time medians.
+
+```json
+{
+  "commercialresidential": "Residential",
+  "buildingpermittype": "4 - Addition, alteration or repair (no change in units)",
+  "estimatedvalueofwork": 25000,
+  "solar": true,
+  "solarvpinstallation": true,
+  "electricalwork": true,
+  "alteration": true
+}
+```
+
+The model's input is exactly the set of pre-filing fields the web form collects, so a request
+built from the UI encodes cleanly (no silent unknowns). Query `GET /schema` for the exact
+accepted categorical values and the full flag list.
+
+**Key fields that most influence delay:**
+- `commercialresidential`: Residential OTC rate 48%, Commercial 5.6%
+- `solar` / `solarvpinstallation`: solar permits are largely same-day
+- `alteration` / `newbuilding` / `demolition`: work type drives review-track routing
+- `estimatedvalueofwork`
+
+Three fields from earlier versions were **dropped** so reported metrics match production:
+`processreviewtype` (the agency's routing decision, not known before filing),
+`acceptedvalue` (a post-intake agency adjustment, ~= `estimatedvalueofwork`), and
+`contractor_score` (not something an applicant can supply). A server-side contractor lookup is
+planned but not yet a model input.
+
+---
+
