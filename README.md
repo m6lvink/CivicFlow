@@ -156,3 +156,45 @@ curl -X POST http://127.0.0.1:8000/check \
 
 ---
 
+## Web UI (frontend)
+
+A Next.js app in `frontend/` built for non-technical users: drop your permit documents
+(PDFs or images) onto the page and press **Run**. The app reads the documents with gpt-4o
+vision, fills in the permit details it finds (shown in an editable "What we read from your
+documents" panel), and runs both the delay forecast and the DPP requirements check in one go.
+No documents, or no `OPENAI_API_KEY` on the server? An "Enter details manually" form covers
+the same flow by hand.
+
+```powershell
+cd frontend
+npm install
+npm run dev    # http://localhost:3000
+```
+
+Requires the FastAPI backend running on port 8000 first. See `frontend/README.md` for details.
+
+---
+
+## Project layout
+
+```
+civicflow/
+  cli.py            # Typer CLI: clean | features | train | predict | check | eval | serve
+  api.py            # FastAPI web service (health/live/ready/metrics/schema/predict/check)
+  config.py         # paths, column groups, feature contract, env settings
+  cleaning.py       # currency/date/target derivation
+  contractor.py     # name/license parsing + Credit Score (batch-computed)
+  features.py       # leakage-safe, serve-aligned feature assembly
+  model.py          # two-stage XGBoost train/predict/eval + honest model card
+  agent/
+    checklist.py    # Honolulu DPP encoded requirements
+    requirements.py # OpenAI gpt-4o vision agent
+    extract.py      # gpt-4o permit-field extraction from uploaded documents
+
+data/               # raw CSV (gitignored)
+models/          # runtime models tracked; generated parquets remain gitignored
+examples/           # sample permit JSONs
+```
+
+---
+
