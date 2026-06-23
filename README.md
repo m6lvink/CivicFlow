@@ -198,3 +198,35 @@ examples/           # sample permit JSONs
 
 ---
 
+## Deployment & license
+
+- **License:** proprietary - see [`LICENSE`](LICENSE). All rights reserved.
+- **Reproducible installs:** `requirements.lock` pins the direct dependencies to exact
+  versions; install with `pip install -r requirements.lock`.
+- **Health probes:** `/live` (liveness) and `/ready` (readiness, 503 until models load) for
+  orchestrated deployments.
+- **Render:** apply `render.yaml` to create one private Docker API service and one Next.js
+  Web Service. Enter `OPENAI_API_KEY` when prompted. Render generates and shares the backend
+  API key; no secrets use `NEXT_PUBLIC_*`.
+- **Pilot limits:** one API instance and worker, 60 requests/minute, 50 vision calls/day,
+  four files/request, and ten rendered pages/request. In-memory limits require one process.
+- **Operations:** use `/live` for liveness and `/ready` for model readiness. Render must alert
+  on failed deploys/readiness and OpenAI must enforce a spend limit. Review errors, fallbacks,
+  and vision usage daily during the pilot. Roll back by restoring the previous Render deploy,
+  which also restores its versioned model files.
+- **Document handling:** uploads are held in temporary files for one request, deleted in a
+  `finally` block, and never intentionally logged or persisted.
+- **LLM direction:** cloud LLM calls are transitional; a self-hosted Jetstream2 LLM behind the CivicFlow API is the planned backend.
+
+---
+
+## Data notes
+
+- Raw CSV: `data/permits_raw.csv` (321 MB, ~432K records)
+- **Known gotcha**: `wc -l` reports 831K lines - the contractor field contains literal `\n` inside quoted CSV strings. Always parse with `engine='python'` (pandas handles this correctly).
+- Never-issued permits (~13.7%) are excluded from model training; they have no ground-truth wait time.
+- `datereviewscompleted` is excluded from all features (only knowable mid-process, not at submission).
+- `filed_year` is excluded from features - tree models can't extrapolate past training max year (2022) to 2024-2025 test data.
+
+---
+
