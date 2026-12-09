@@ -1,5 +1,8 @@
 # CivicFlow
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25012643.svg)](https://doi.org/10.5281/zenodo.25012643)
+
+
 Full-stack AI civic-tech prototype for Honolulu building-permit delay prediction and pre-submission requirements review.
 Built on 20 years of Honolulu DPP permit data (2005-2025, ~432K permits).
 
