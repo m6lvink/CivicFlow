@@ -226,3 +226,9 @@ examples/           # sample permit JSONs
 - Never-issued permits (~13.7%) are excluded from model training; they have no ground-truth wait time.
 - `datereviewscompleted` is excluded from all features (only knowable mid-process, not at submission).
 - `filed_year` is excluded from features - tree models can't extrapolate past training max year (2022) to 2024-2025 test data.
+
+---
+
+## Acknowledgment
+
+Built during the NSF SCIPE CI-SIP summer program at the Hawaiʻi Data Science Institute, University of Hawaiʻi (May to June 2026).
