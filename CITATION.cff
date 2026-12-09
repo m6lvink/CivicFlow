@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "CivicFlow: Honolulu building-permit delay predictor"
+version: 1.0.0
+date-released: 2026-12-09
+authors:
+  - family-names: Kaneshiro
+    given-names: Melvin
+    orcid: "https://orcid.org/0009-0003-3926-4687"
+    affiliation: "Hawaiʻi Data Science Institute, University of Hawaiʻi"
+license: MIT
+repository-code: "https://github.com/m6lvink/CivicFlow"
+url: "https://melvinkaneshiro.com/projects/civicflow/"
+keywords:
+  - building permits
+  - Honolulu
+  - machine learning
+  - XGBoost
+  - civic tech
