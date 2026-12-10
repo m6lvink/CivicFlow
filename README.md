@@ -235,3 +235,6 @@ examples/           # sample permit JSONs
 ## Acknowledgment
 
 Built during the NSF SCIPE CI-SIP summer program at the Hawaiʻi Data Science Institute, University of Hawaiʻi (May to June 2026).
+
+## Author
+Built by [Melvin Kaneshiro](https://melvinkaneshiro.com).
